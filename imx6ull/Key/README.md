@@ -225,3 +225,351 @@ int main(void){
         }
 ```
 
+#### 底层工作流程框图
+
+```c
+硬件按键、LED引脚
+        ↓
+DTS设备树gpio‑keys、gpio‑leds配置(status=okay)
+        ↓
+内核驱动：申请GPIO、配置中断、debounce内核消抖、处理GPIO_ACTIVE_LOW极性
+        ↓
+生成虚拟节点 /dev/input/eventX   和  /sys/class/leds/cpu/brightness
+        ↓
+应用层 open打开设备 → read阻塞等待按键事件
+        ↓
+解析input_event(type/code/value)业务逻辑
+        ↓
+write写brightness文本节点控制LED
+        ↓
+sysfs回调触发内核gpiolib修改物理引脚电平
+```
+
+#### 优缺点
+
+1. 优点：
+   - **软硬件解耦**：应用代码没有任何 GPIO 编号；更换硬件板子，只修改 DTS，上层 C 代码无需改动
+   - **内核完成底层脏活**：中断、20ms 消抖、硬件极性转换，**应用不需要写消抖逻辑**
+   - 阻塞 IO，没有按键事件时进程休眠，CPU 占用为 0。
+   - 使用 Linux 内核标准子系统 input、led‑gpio，大量商用产品验证，稳定性高
+   - 资源由内核管理，进程退出自动回收硬件资源
+2. 缺点：
+   - **强依赖设备树配置**，DTS 配置不对，程序完全无法工作
+   - **引脚被内核驱动静态独占**，**运行时不能动态切换引脚输入输出**；想要改引脚功能，必须修改 DTS、重编译 dtb、重启板子
+   - 应用拿不到原始 GPIO 电平、原始边沿信号，只能消费内核封装后的抽象按键事件
+   - `/dev/input/eventX`编号动态变化；**学习可以写死编号，正式产品不能硬编码，需要 libudev 根据设备名字动态查找设备节点**
+
+#### 面试问题
+
+问：应用层怎么实现按键控制 LED？
+
+答：硬件引脚功能固定的产品，我会使用 Linux 输入子系统和 LED 子系统这套标准系统调用流。在设备树配置 gpio‑keys 与 gpio‑leds 节点，内核完成 GPIO 申请、中断、内核消抖、硬件极性转换，生成`/dev/input/eventX`和 sysfs brightness 节点。应用层只用 open/read/write 标准系统调用，阻塞读取 input 事件，解析`struct input_event`的 type、code、value 得到按键动作，写 brightness 控制 LED。这套方案软硬件解耦，应用不需要感知 GPIO 引脚；无事件进程休眠，CPU 占用低。缺点是引脚被内核静态占用，运行时不能动态改变引脚功能；正式项目不会硬编码 event 编号，使用 udev 动态匹配设备。
+
+
+
+### 方式2：libgpiod 边沿事件方式实现按键控制 LED
+
+方案定位：嵌入式 Linux 应用层 GPIO 标准新方案（替代老旧 `/sys/class/gpio/export`）
+
+ 核心思想：应用直接通过 `/dev/gpiochipX` 与内核 gpiolib 交互；**运行时动态申请引脚、配置输入输出、开启边沿检测，不需要提前在设备树把引脚静态分配给 gpio-keys**。 
+
+对比上一套：input+led-gpio 是设备树提前占住引脚、内核包办消抖；libgpiod 边沿是应用拿引脚、应用处理消抖，灵活性更高。 
+
+依赖：libgpiod 库（v1.x/v2.x 语法略有差异，下面按常用 v1 写，百问网 i.MX6ULL 环境适配）
+
+#### 前置准备
+
+**硬件（沿用之前硬件，方便对比）**
+
+- KEY1：GPIO5_IO01，外部上拉，按下低电平
+
+- LED2：GPIO5_IO03，低电平点亮
+
+- 前提：这两个引脚**没有被设备树里 gpio-keys /gpio-leds 占用**，`cat /sys/kernel/debug/gpio` 里 consumer 不能是内核驱动，否则会报 `Device or resource busy`
+
+  <img src="assets/image-20261129070541567.png" alt="image-20261129070541567" style="zoom:80%;" />
+
+#### 原理
+
+1. 对象流程
+   - 打开gpiochip---》请求line（引脚）
+   - 按键line：设置为输出，开启边沿（下降沿，按下变低）
+   - LED line：设置为输出，设置初始电平
+   - gpiod_line_event_wait()：阻塞等待内核上报边沿事件，无事休眠，不轮询占用CPU
+   - 收到事件后 gpiod_line_event_read(）获取事件，应用代码做软件消抖
+2. 消抖区别（面试重点）
+   - gpio-keys：设备树debounce-interval，内核硬件消抖
+   - libgpio边沿：内核只上报边沿，消抖逻辑写在应用层（延时+二次校验电平）
+3. 边沿可选类型
+   - GPIO_LINE_EDGE_FALLING：下降沿（高--->低，适合上拉按键按下）
+   - GPIO_LINE_EDGE_RISING：上升沿（低--->高，松开）
+   - GPIO_LINE_EDGE_BOTH：双边沿，按下松开都触发
+4. 资源风险
+   - 程序异常崩溃，有可能line没有主动释放，正规代码要信号捕捉，退出释放line
+
+#### 关键 API 简要说明（v1 版本）
+
+| API                                                          | 作用                               |
+| :----------------------------------------------------------- | :--------------------------------- |
+| `gpiod_chip_open_by_name()`                                  | 打开一个 gpio 控制器 gpiochipX     |
+| `gpiod_chip_get_line()`                                      | 从芯片拿到指定 offset 的 line 对象 |
+| `gpiod_line_request_bulk_input_flags()` / `gpiod_line_request_falling_edge_events_flags()` | 请求 line 并配置边沿事件           |
+| `gpiod_line_event_wait()`                                    | 阻塞等待边沿事件到来               |
+| `gpiod_line_event_read()`                                    | 读取事件详情                       |
+| `gpiod_line_set_value()`                                     | 设置输出引脚电平                   |
+| `gpiod_line_release()`                                       | 释放引脚                           |
+| `gpiod_chip_close()`                                         | 关闭 gpiochip                      |
+
+#### 完整代码
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <signal.h>
+#include <gpiod.h>// 核心头文件：包含 libgpiod 库的所有函数声明和结构体定义
+#include <time.h>
+
+/* ============================================================================
+ * 宏定义区域：配置硬件引脚信息
+ * 注意：代码能跑通的前提是，设备树里对应的节点已经被设为 disabled，
+ * 否则这里申请引脚时，内核会报 Device or resource busy（设备或资源忙）。
+ * ============================================================================ */
+// 硬件配置，这里直接绑定芯片+偏移，是这套方案的特点
+#define CHIP_NAME "gpiochip4"// 指定要操作的 GPIO 控制器名称。GPIO5_3 对应主控的 chip4
+#define KEY_OFFSET 1        // 指定按键的偏移量。KEY1 接在 GPIO5_1 上，即 line 1
+#define LED_OFFSET 3        // 指定 LED 的偏移量。LED 接在 GPIO5_3 上，即 line 3
+
+static struct gpiod_chip *g_chip = NULL;    // 指向打开的 GPIO 控制器（仓库）的指针
+static struct gpiod_line *g_key_line;       // 指向按键引脚（line）的指针
+static struct gpiod_line *g_led_line;       // 指向 LED 引脚（line）的指针
+
+// 软件消抖：单位：ms
+#define DEBOUNCE_MS 20
+
+/* ============================================================================
+ * 自定义资源释放函数
+ * 作用：按申请的反向顺序释放所有资源，防止资源泄漏。
+ * ============================================================================ */
+static void release_resource(void){
+    // 如果按键引脚指针不为空，说明申请过，需要释放
+    if(g_key_line){
+        gpiod_line_release(g_key_line);// 释放按键引脚的所有权
+        g_key_line = NULL;
+    }
+    // 如果LED引脚不为空，释放它
+    if(g_led_line){
+        gpiod_line_release(g_led_line);// 释放LED引脚的所有权
+        g_led_line = NULL;
+    }
+    printf("\n资源已释放，程序退出\n");
+}
+
+/* ============================================================================
+ * 信号处理函数：当用户按下 Ctrl+C 时，内核会发送 SIGINT 信号触发此函数
+ * ============================================================================ */
+static void sigint_handler(int sig){
+    (void)sig;
+    release_resource();
+    exit(EXIT_SUCCESS);
+}
+
+/* ============================================================================
+ * 毫秒级延时函数
+ * 原因：C 标准库的 sleep() 只能精确到秒，usleep() 在较新标准中被废弃
+ * 解法：使用 POSIX 标准的 nanosleep() 来实现毫秒级延时
+ * ============================================================================ */
+static void ms_sleep(unsigned int ms){
+    struct timespec ts;     // 定义时间结构体
+    ts.tv_sec = ms / 1000;  // 将毫秒转换成秒
+    ts.tv_nsec = (ms % 1000) * 1000000;// 将余下的毫秒转换成纳秒（1ms = 100万ns）
+    nanosleep(&ts,NULL);    // 系统调用，挂起当前线程指定的时间
+}
+
+int main(void){
+
+    int ret;
+    struct gpiod_line_event event;// 核心结构体：用于存放读取到的硬件事件（包含时间戳、边沿类型）
+    int led_state = 0;  // 记录LED当前的应用逻辑状态：0 为灭 1 为亮
+
+    // 1.注册信号
+    signal(SIGINT,sigint_handler);
+    // 2.打开GPIO控制器，此函数会根据名字取/dev下找对应的字符设备文件
+    g_chip = gpiod_chip_open_by_name(CHIP_NAME);
+    if(!g_chip){
+        perror("gpiod_chip_open_by_name failed!");
+        return EXIT_FAILURE;
+    }
+    // 3.获取按键、LED对应的line（货位）
+    // 只是获取引用，并没有向内核申请所有权
+    g_key_line = gpiod_chip_get_line(g_chip,KEY_OFFSET);
+    g_led_line = gpiod_chip_get_line(g_chip,LED_OFFSET);
+    if(!g_key_line || !g_led_line){
+        perror("get gpiod line failed");
+        release_resource();
+        return EXIT_FAILURE;
+    }
+    // 4.按键申请：请求下降沿事件
+    // 参数1：要申请的line指针
+    // 参数2：consumer名字，用于在系统里登记是谁占用了引脚（方便调试）
+    // 参数3：flags，0代表使用默认标志，通常结合硬件上拉电阻使用
+    ret = gpiod_line_request_falling_edge_events_flags(g_key_line,"key_edge",0);
+    // 申请失败大概率是被内核驱动占用了（EBUSY）
+    if(ret < 0){
+        perror("request key falling edge event failed");
+        release_resource();
+        return EXIT_FAILURE;
+    }
+    // 5.LED申请：请求为输出模式
+    // 参数3：初始电平1（高电平，因为硬件是低电平亮，所以初始为灭）
+    ret = gpiod_line_request_output(g_led_line,"led_out",1);
+    if(ret < 0){
+        perror("request led output failed");
+        release_resource();
+        return EXIT_FAILURE;
+    }
+    printf("libgpio边沿事件测试就绪，按下KEY1翻转LED，Ctrl+C退出\n");
+    // 6.进入死循环，阻塞等待硬件事件
+    while(1){
+        // 阻塞等待下降沿事件发生
+        // 参数2位NULL，代表无限期等待，如果没有按键按下，程序就挂起在这一行，CPU占用率为0
+        ret = gpiod_line_event_wait(g_key_line,NULL);
+        // 小于等于0的话说明等待出错（如被信号打断等）
+        if(ret <= 0){
+            perror("gpiod_line_event_wait");
+            continue;
+        }
+        // 如果代码能走到这，说明确实发生了下降沿事件（按键被按下了），把事件详情读出来
+        ret = gpiod_line_event_read(g_key_line,&event);
+        if(ret < 0){
+            perror("gpiod_line_event_read");
+            continue;
+        }
+        // ====================================================================
+        // ★ 软件消抖逻辑 ★
+        // 机械按键按下的瞬间，金属弹片会抖动，导致物理上产生多次极快的下降沿。
+        // 处理办法：先强制延时 20 毫秒，等电平稳定了再读一次。
+        // ====================================================================
+        ms_sleep(DEBOUNCE_MS); // 延时 20ms
+        // 读取当前引脚的真实电平
+        int val = gpiod_line_get_value(g_key_line);
+        // 二次读电平校验
+        // 如果是低电平（0），代表按键依然处于被按下的状态，说明刚才的边沿是真实的
+        // 如果是高电平（1），说明刚才只是抖动了一下，现在已经弹起来了，忽略这次事件
+        if(val != 0){
+            continue;// 忽略抖动，继续循环等待下一次事件
+        }
+        // 确认是真实按下，翻转LED的逻辑状态
+        led_state = !led_state;
+
+        if(led_state == 1){
+            // 硬件是低电平点亮，所以写0
+            gpiod_line_set_value(g_led_line,0);
+            printf("[按键按下] LED 点亮\n");
+        }else{
+            // 输出高电平，熄灭
+            gpiod_line_set_value(g_led_line,1);
+            printf("[按键按下] LED 熄灭\n");
+        }
+    }
+
+    // 理论上走不到这里，规范而已
+    release_resource();
+
+    return 0;
+}
+```
+
+使用Makefile来编译
+
+```makefile
+# 指定交叉编译器
+CC = arm-buildroot-linux-gnueabihf-gcc
+
+# 指定交叉编译器的系统根目录
+SYSROOT := /home/book/100ask_imx6ull-sdk/Buildroot_2020.02.x/output/host/arm-buildroot-linux-gnueabihf/sysroot
+
+# 使用 --sysroot 自动寻找头文件和标准库
+CFLAGS  += --sysroot=$(SYSROOT)
+LDFLAGS += --sysroot=$(SYSROOT)
+
+# 链接 libgpiod 库
+LDLIBS  += -lgpiod
+
+# 目标文件 : 依赖文件
+key_ctrl_led_gpiod_edge: key_ctrl_led_gpiod_edge.c
+	# ⚠️ 注意：下面这一行行首必须是真实的 Tab 键
+	$(CC) $^ -o $@ $(CFLAGS) $(LDFLAGS) $(LDLIBS)
+
+# 清理规则
+clean:
+	rm -f key_ctrl_led_gpiod_edge
+```
+
+![image-20261129083129715](assets/image-20261129083129715.png)
+
+传到板子中赋予执行权限来执行
+
+![image-20261129083317458](assets/image-20261129083317458.png)
+
+#### 工作流程
+
+```c
+应用启动
+   ↓
+gpiod_chip_open_by_name 打开 gpiochip
+   ↓
+拿到 key line、led line
+   ↓
+key line：注册下降沿事件；led line：设置输出
+   ↓
+gpiod_line_event_wait() 阻塞休眠
+   ↓
+硬件按键产生下降沿 → 内核 gpiolib 通知，wait 返回
+   ↓
+读取事件 + 应用软件消抖校验电平，过滤抖动
+   ↓
+业务：翻转状态，gpiod_line_set_value 设置 LED 电平
+   ↓
+回到 wait，继续等待下一次按键
+```
+
+#### 优缺点
+
+1. 优点
+   - 灵活：不需要预先在设备树静态分配引脚；程序运行时才占用，退出释放
+   - 阻塞等待边沿，无事休眠，CPU 占用低，优于纯轮询
+   - 可以动态修改引脚方向、边沿类型，适合调试、测试工装、动态 GPIO 业务
+   - 是 Linux 官方推荐替代老 sysfs export 接口的方案
+2. 缺点
+   - 代码硬编码 `chip + offset`，代码和硬件强绑定；换板子、换引脚就要改代码
+   - **消抖在应用层实现**，要自己写延时校验；写不好容易连点、误触发
+   - 依赖 libgpiod 库，编译要 `-lgpiod`，根文件系统缺少库就跑不起来
+   - 程序异常崩溃时，如果没走到释放逻辑，少数情况资源残留；依靠信号处理兜底
+   - 引脚不能被其他驱动占用，否则申请 line 失败
+
+#### 避坑清单
+
+1. 区分 libgpiod v1 和 v2：API 名字改动很大，交叉编译库版本要和板子运行库版本一致。
+2. 消抖不能只靠边沿事件，机械按键抖动会多次触发边沿，必须二次读电平校验。
+3. 注意硬件极性：你的 LED 如果是高电平点亮，`set_value` 的逻辑要反过来。
+4. `gpiod_line_event_wait` 第二个参数是超时，填 `NULL` 代表无限阻塞。
+5. 不要同时用 gpio-keys + libgpiod 抢同一个引脚，会报资源忙。
+6. 权限：访问 `/dev/gpiochipX` 一般需要 root。
+
+#### 和上一套 input+led-gpio 对比
+
+| 项目     | input + led-gpio 子系统            | libgpiod 边沿事件                |
+| :------- | :--------------------------------- | :------------------------------- |
+| 引脚分配 | 设备树静态配置，内核开机占用       | 应用运行时动态申请               |
+| 消抖     | 内核 debounce-interval             | 应用层软件消抖                   |
+| 依赖     | 标准系统调用，无第三方库           | 依赖 libgpiod                    |
+| CPU      | 阻塞 read，休眠                    | 阻塞 event_wait，休眠            |
+| 硬件耦合 | 应用不知道 chip/offset，只看 event | 代码写死 chip + offset，硬件绑定 |
+| 适用场景 | 硬件固定量产产品                   | 调试、工装、需要动态操作 GPIO    |
+
+#### 面试问题
+
+问：用 libgpiod 边沿方式实现按键控制 LED 是怎么做的？ 
+
+答：使用 libgpiod 库，应用打开对应的 gpiochip，分别请求按键引脚为下降沿事件输入、LED 引脚为输出。调用 `gpiod_line_event_wait` 阻塞等待内核上报边沿，没有事件时进程休眠。收到边沿之后，在应用层做软件消抖，再次读取引脚电平确认是真实按键，然后调用 `gpiod_line_set_value` 修改 LED 输出电平。这套方案优势是动态占用引脚，灵活；缺点是代码绑定芯片与偏移，消抖要自己处理，依赖 libgpiod 库。适合调试工装、需要动态操作 GPIO 的场景；硬件固定的量产产品一般优先 gpio-keys + input 子系统。
