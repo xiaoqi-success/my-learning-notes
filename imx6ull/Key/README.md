@@ -573,3 +573,117 @@ gpiod_line_event_wait() 阻塞休眠
 问：用 libgpiod 边沿方式实现按键控制 LED 是怎么做的？ 
 
 答：使用 libgpiod 库，应用打开对应的 gpiochip，分别请求按键引脚为下降沿事件输入、LED 引脚为输出。调用 `gpiod_line_event_wait` 阻塞等待内核上报边沿，没有事件时进程休眠。收到边沿之后，在应用层做软件消抖，再次读取引脚电平确认是真实按键，然后调用 `gpiod_line_set_value` 修改 LED 输出电平。这套方案优势是动态占用引脚，灵活；缺点是代码绑定芯片与偏移，消抖要自己处理，依赖 libgpiod 库。适合调试工装、需要动态操作 GPIO 的场景；硬件固定的量产产品一般优先 gpio-keys + input 子系统。
+
+### 方式3：libgpiod 轮询方式（了解即可，不推荐产品使用）
+
+定位：简单粗暴的查询式读取，只用来对比理解，正式项目尽量不用。 核心思路：循环不停调用接口读取按键电平，自己判断按键按下 / 松开；**没有内核边沿通知，没有阻塞等待**。 沿用同一套硬件：
+
+- KEY：gpiochip4 offset 1，外部上拉，按下低电平
+- LED：gpiochip4 offset 3，低电平点亮
+
+原理一句话：程序循环跑，每隔一小段时间读一次按键电平；检测到电平变化，再做消抖、翻转 LED。CPU 会持续占用。
+
+#### 代码及运行
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <signal.h>
+#include <gpiod.h>
+
+#define CHIP_NAME   "gpiochip4"
+#define KEY_OFFSET  1
+#define LED_OFFSET  3
+#define DEBOUNCE_MS 20
+#define POLL_INTERVAL_MS 10
+
+static struct gpiod_chip *g_chip = NULL;
+static struct gpiod_line *g_key_line = NULL;
+static struct gpiod_line *g_led_line = NULL;
+
+static void release(void)
+{
+    if (g_key_line) gpiod_line_release(g_key_line);
+    if (g_led_line) gpiod_line_release(g_led_line);
+    if (g_chip) gpiod_chip_close(g_chip);
+    printf("\n资源释放完成\n");
+}
+
+static void sigint_handler(int sig)
+{
+    (void)sig;
+    release();
+    exit(0);
+}
+
+int main(void)
+{
+    signal(SIGINT, sigint_handler);
+    int led_state = 0;
+    int last_key_val = 1; // 空闲时高电平
+
+    g_chip = gpiod_chip_open_by_name(CHIP_NAME);
+    g_key_line = gpiod_chip_get_line(g_chip, KEY_OFFSET);
+    g_led_line = gpiod_chip_get_line(g_chip, LED_OFFSET);
+
+    // 按键：普通输入，不注册边沿事件
+    gpiod_line_request_input(g_key_line, "key_poll");
+    // LED：输出，初始熄灭（高电平）
+    gpiod_line_request_output(g_led_line, "led_poll", 1);
+
+    printf("轮询版本启动，Ctrl+C 退出\n");
+
+    while (1)
+    {
+        int val = gpiod_line_get_value(g_key_line);
+
+        // 检测：之前是高，现在变低 → 疑似按下
+        if (last_key_val == 1 && val == 0)
+        {
+            usleep(DEBOUNCE_MS * 1000);
+            val = gpiod_line_get_value(g_key_line);
+            if (val == 0)
+            {
+                led_state = !led_state;
+                if (led_state)
+                    gpiod_line_set_value(g_led_line, 0);
+                else
+                    gpiod_line_set_value(g_led_line, 1);
+                printf("按键按下，翻转LED\n");
+            }
+        }
+        last_key_val = val;
+        usleep(POLL_INTERVAL_MS * 1000);
+    }
+
+    release();
+    return 0;
+}
+```
+
+![image-20261129085610703](assets/image-20261129085610703.png)
+
+#### 优缺点
+
+1. 优点
+   - 代码最简单，不用理解边沿事件、等待接口；新手好写。
+   - 不需要内核上报事件机制。
+2. 缺点（面试常问）
+   - CPU 持续轮询，哪怕没有按键动作，进程一直在跑，浪费 CPU。
+   - 轮询间隔不好取舍：间隔大 → 按键反应迟钝；间隔太小 → CPU 占用高。
+   - 消抖依旧要应用自己处理。
+
+## 5.三大方案汇总对比表
+
+| 方案                    | 核心方式                           | 引脚分配                     | 消抖位置                 | 等待方式                         | 依赖                 | CPU 占用           | 适合场景                    | 主要缺点                                   |
+| :---------------------- | :--------------------------------- | :--------------------------- | :----------------------- | :------------------------------- | :------------------- | :----------------- | :-------------------------- | :----------------------------------------- |
+| input + led-gpio 子系统 | 设备树静态注册，内核子系统上报事件 | DTS 开机静态占用             | 内核 `debounce-interval` | `read` 阻塞休眠                  | 原生内核，无需额外库 | 低，无事件休眠     | 量产、硬件固定产品          | 引脚静态绑定，运行时不能动态改功能         |
+| libgpiod 边沿事件       | 应用打开 gpiochip，注册边沿事件    | 程序运行时动态申请、退出释放 | 应用层软件消抖           | `gpiod_line_event_wait` 阻塞休眠 | libgpiod 库          | 低，无边沿则休眠   | 调试工装、需要动态切换 GPIO | 代码绑定 chip+offset；依赖库；自己处理消抖 |
+| libgpiod 轮询           | 循环反复读取引脚电平               | 程序运行时动态申请           | 应用层软件消抖           | 死循环 + 延时                    | libgpiod 库          | 偏高，进程持续运行 | 学习对比、临时验证          | 轮询间隔难平衡；浪费 CPU；响应速度不可控   |
+
+**补充要点（背诵）**
+
+1. 优先顺序：**input+led-gpio（产品首选） > libgpiod 边沿（灵活调试） > libgpiod 轮询（仅学习了解）**
+2. 权限共性：访问 `/dev/input/eventX`、`/dev/gpiochipX` 大多需要 root
+3. 资源冲突：同一个 GPIO 同一时间只能被一个持有者占用，内核驱动占了，libgpiod 就申请失败
