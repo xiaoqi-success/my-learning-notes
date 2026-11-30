@@ -3,7 +3,9 @@
 #include <QApplication>
 #include <QFileDialog>
 #include <QMessageBox>
-
+#include <QPrinter>
+#include <QPrintDialog>
+#include <QPainter>
 
 TextEditor::TextEditor(QWidget *parent)
     : QMainWindow(parent)
@@ -32,7 +34,8 @@ TextEditor::TextEditor(QWidget *parent)
     connect(openFileAction, &QAction::triggered, this,&TextEditor::onOpenFile);
     connect(newFileAction,&QAction::triggered,this,&TextEditor::onNewFile);
     connect(newFileDoorAction,&QAction::triggered,this,&TextEditor::onNewDoorFile);
-
+    connect(printTextAction,&QAction::triggered,this,&TextEditor::onPrintText);
+    connect(printImageAction,&QAction::triggered,this,&TextEditor::onPrintImage);
 }
 
 TextEditor::~TextEditor()
@@ -242,8 +245,50 @@ void TextEditor::onNewDoorFile()
     newTextEditor->show();
 }
 // 打印文本
+// 在 Qt 中，QPrinter 配合 QPrintDialog 和 QTextDocument::print()，
+// 底层已经把调用系统打印机、排版、分页、渲染的复杂工作全部封装好了。
+// 只需要这几行代码，Qt 就会调用操作系统的打印服务（Windows 下就是系统的打印后台处理程序）
 void TextEditor::onPrintText()
 {
-
+    // 创建打印机对象（默认使用系统默认打印机）
+    QPrinter printer;
+    // 创建打印设置对话框，并传入打印机对象和当前主窗口作为父窗口
+    QPrintDialog printDialog(&printer,this);
+    // 弹出对话框，如果用户点击了“打印”按钮（exec返回true）才执行打印
+    if(printDialog.exec()){
+        // 获得QTextEditor对象的文档
+        QTextDocument *doc = showWidget->text->document();
+        doc->print(&printer);
+    }
 }
+// 打印图片：实际上是在一个QPaintDevice中画图，与平常QWidget、QPixmap和QImage中画图相同
+// 都是创建一个QPainter对象进行画图，只是打印使用的是QPrinter
+// QPainter本质上也是一个绘图设备QPaintDevice
+void TextEditor::onPrintImage()
+{
+    QPrinter printer;
+    QPrintDialog printDialog(&printer,this);
+    if(printDialog.exec()){
 
+        // 检查下有没有图片，防止空指针或打印白纸
+        QImage img = showWidget->img;
+        if(img.isNull()) {
+            QMessageBox::warning(this, "提示", "当前没有图片可以打印！");
+            return;
+        }
+        // 创建绘图对象，指定在打印机设备上进行绘制
+        QPainter painter(&printer);
+        // 获取打印机的绘图视口区域（即纸张可打印的有效区域）
+        QRect rect = painter.viewport();
+        // 获取要打印的图片的原始大小（注意：这里要用showWidget里的img，不能用Label控件
+        QSize size = img.size();
+        // 按照打印机的视口大小等比例缩放图片，保持宽高比例不失真
+        size.scale(rect.size(),Qt::KeepAspectRatio);
+        // 设置QPainter的视口（Viewport）为纸张大小，并居中或按比例分配
+        painter.setViewport(rect.x(),rect.y(),size.width(),size.height());
+        // 设置QPainter的逻辑窗口（Window）为图片本身的尺寸，这样画图时坐标系就是图片的原始像素
+        painter.setWindow(img.rect());
+        // 将图片绘制到(0,0)坐标点（由于前面设置了viewport和window，他会自动映射缩放到纸张上）
+        painter.drawImage(0, 0, img);
+    }
+}

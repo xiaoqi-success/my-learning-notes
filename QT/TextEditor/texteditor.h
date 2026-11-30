@@ -70,6 +70,8 @@ private slots:
     void onOpenFile();// 打开文件
     void onNewFile();// 新建文件
     void onNewDoorFile();// 新建窗口
+    void onPrintText();// 打印文本
+    void onPrintImage();// 打印图片
 
 };
 #endif // TEXTEDITOR_H
