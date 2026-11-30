@@ -9,6 +9,7 @@ ShowWidget::ShowWidget(QWidget *parent) : QWidget(parent)
 {
     imageLabel = new QLabel();
     imageLabel->setScaledContents(true);// 设置标签是否将内容缩放以填满所有可用空间，默认false不填充
+    imageLabel->setMaximumWidth(1000);
     text = new QTextEdit();
     changeImgBtn = new QPushButton("更改图片");
     nextImgBtn = new QPushButton("下一张");
@@ -30,9 +31,9 @@ ShowWidget::ShowWidget(QWidget *parent) : QWidget(parent)
     leftLayout->addWidget(imageLabel);
     leftLayout->addStretch();
     leftLayout->addLayout(btnLayout);
+    leftLayout->addStretch();
 
     QHBoxLayout *mainLayout = new QHBoxLayout(this);
-//    mainLayout->addWidget(imageLabel);
     mainLayout->addLayout(leftLayout);
     mainLayout->addWidget(text);
 }

@@ -21,5 +21,6 @@
         <file>icons/zoomout.png</file>
         <file>icons/changeimg.png</file>
         <file>icons/textedit.png</file>
+        <file>icons/newdoor.png</file>
     </qresource>
 </RCC>

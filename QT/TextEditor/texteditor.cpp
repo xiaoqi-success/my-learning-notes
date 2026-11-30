@@ -1,6 +1,8 @@
 #include "texteditor.h"
 
 #include <QApplication>
+#include <QFileDialog>
+#include <QMessageBox>
 
 
 TextEditor::TextEditor(QWidget *parent)
@@ -20,10 +22,17 @@ TextEditor::TextEditor(QWidget *parent)
     createActions();// 先造动作（造灵魂）
     createMenus();// 再把动作放在菜单里（穿衣服）
     createToolBars();// 再把动作放在工具栏里（换衣服）
-    if(img.load(":/images/butterfly.png")){
+
+    if(showWidget->img.load(":/images/butterfly.png")){
         // 在imageLabel对象中设置图片
-        showWidget->imageLabel->setPixmap(QPixmap::fromImage(img).scaled(showWidget->imageLabel->size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation));
+        showWidget->imageLabel->setPixmap(QPixmap::fromImage(showWidget->img));
     }
+
+    fileManager = new FileManager(this);
+    connect(openFileAction, &QAction::triggered, this,&TextEditor::onOpenFile);
+    connect(newFileAction,&QAction::triggered,this,&TextEditor::onNewFile);
+    connect(newFileDoorAction,&QAction::triggered,this,&TextEditor::onNewDoorFile);
+
 }
 
 TextEditor::~TextEditor()
@@ -38,10 +47,14 @@ void TextEditor::createActions()
     openFileAction->setShortcut(tr("Ctrl+O"));// 设置此动作的组合键为Ctrl+O
     // 设定了状态栏显示，当鼠标光标移动到此动作对应的菜单条目或工具栏按钮上时，在状态栏上显示“打开一个文件”的提示
     openFileAction->setStatusTip("打开一个文件");
-    // 新建动作
-    newFileAction = new QAction(QIcon(":/icons/new.png"),"新建",this);
+    // 新建标签页动作
+    newFileAction = new QAction(QIcon(":/icons/new.png"),"新建标签页",this);
     newFileAction->setShortcut(tr("Ctrl+N"));
-    newFileAction->setStatusTip("新建一个文件");
+    newFileAction->setStatusTip("新建一个标签页");
+    // 新建窗口动作
+    newFileDoorAction = new QAction(QIcon(":/icons/newdoor.png"),"新建窗口",this);
+    newFileDoorAction->setShortcut(tr("Ctrl+Shift+N"));
+    newFileDoorAction->setStatusTip("新建一个窗口");
     // 退出动作
     exitAction = new QAction(QIcon(":/icons/quit.png"),"退出",this);
     exitAction->setShortcut(tr("Ctrl+Q"));
@@ -116,6 +129,7 @@ void TextEditor::createMenus()
     // 调用QMenu的addAction()函数在菜单中添加菜单条目“打开”“新建”“打印文本”“打印图片”等
     fileMenu->addAction(openFileAction);
     fileMenu->addAction(newFileAction);
+    fileMenu->addAction(newFileDoorAction);
     fileMenu->addAction(printTextAction);
     fileMenu->addAction(printImageAction);
     fileMenu->addSeparator();// 添加个分割线
@@ -155,6 +169,7 @@ void TextEditor::createToolBars()
     // 工具条的显示可以由用户进行选择，在工具栏上单击鼠标右键将弹出工具条的显示的选择菜单，用户对需要显示的工具条进行选择即可
     fileTool->addAction(openFileAction);
     fileTool->addAction(newFileAction);
+    fileTool->addAction(newFileDoorAction);
     fileTool->addAction(printTextAction);
     fileTool->addAction(printImageAction);
     // 编辑工具条
@@ -186,6 +201,49 @@ void TextEditor::createToolBars()
 //    fileTool->setMovable(false);
 //    zoomTool->setMovable(false);
 //    rotateTool->setMovable(false);
-//    doToolBar->setMovable(false);
+    //    doToolBar->setMovable(false);
+}
+
+// 打开文件
+void TextEditor::onOpenFile()
+{
+    // 1. 主窗口负责选路径
+    QString fileName = QFileDialog::getOpenFileName(this, "打开文件", "", "文本文件 (*.txt);;所有文件 (*)");
+    if (fileName.isEmpty()) return; // 用户取消了
+
+    // 2. 调用 FileManager 的公共函数读取文件
+    QString textContent;
+    if (fileManager->showOpenFile(fileName, textContent)) {
+        // 3. 成功读取，塞给文本框
+        showWidget->text->setText(textContent);
+    } else {
+        // 4. 失败处理
+        QMessageBox::warning(this, "错误", "无法打开该文件！");
+    }
+}
+// 新建文件
+void TextEditor::onNewFile()
+{
+    // 如果当前有内容，且未保存，可以加个提示
+    if(!showWidget->text->document()->isEmpty()){
+        QMessageBox::StandardButton ret = QMessageBox::question(this,"提示","当前内容未保存，确认要新建吗？",
+                                        QMessageBox::Yes | QMessageBox::No);
+        if(ret == QMessageBox::No){
+            return;
+        }
+        // 清空文本框
+        showWidget->text->clear();
+    }
+}
+// 新建窗口
+void TextEditor::onNewDoorFile()
+{
+    TextEditor *newTextEditor = new TextEditor();
+    newTextEditor->show();
+}
+// 打印文本
+void TextEditor::onPrintText()
+{
+
 }
 

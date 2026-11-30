@@ -4,6 +4,7 @@
 #include <QMainWindow>
 
 #include "showwidget.h"
+#include "filemanager.h"
 
 #include <QTextCharFormat>
 #include <QMenu>
@@ -31,12 +32,13 @@ private:
     QMenu *zoomMenu;// 编辑
     QMenu *rotateMenu;// 旋转
     QMenu *mirrorMenu;// 镜像
-    QImage img;
+//    QImage img;
     QString fileName;
     ShowWidget *showWidget;
     // 文件菜单项
     QAction *openFileAction;
     QAction *newFileAction;
+    QAction *newFileDoorAction;
     QAction *printTextAction;
     QAction *printImageAction;
     QAction *exitAction;
@@ -60,6 +62,14 @@ private:
     QToolBar *rotateTool;
     QToolBar *mirrorTool;
     QToolBar *doToolBar;
+
+// 各个功能实现
+    FileManager *fileManager;
+
+private slots:
+    void onOpenFile();// 打开文件
+    void onNewFile();// 新建文件
+    void onNewDoorFile();// 新建窗口
 
 };
 #endif // TEXTEDITOR_H
