@@ -1,4 +1,4 @@
-QT       += core gui
+QT       += core gui widgets printsupport
 
 greaterThan(QT_MAJOR_VERSION, 4): QT += widgets
 
@@ -10,10 +10,12 @@ CONFIG += c++11
 
 SOURCES += \
     main.cpp \
-    customplot.cpp
+    mainwindow.cpp \
+    qcustomplot.cpp
 
 HEADERS += \
-    customplot.h
+    mainwindow.h \
+    qcustomplot.h
 
 # Default rules for deployment.
 qnx: target.path = /tmp/$${TARGET}/bin
