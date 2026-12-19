@@ -39,4 +39,5 @@
 ### 🟫Linux系统编程
 
 - **`Linux_System/Process`**：[进程详解](./Linux_System/Process/README.md)
-- **`Linux_Syatem/IO_dup`**：[文件描述符复制 dup 与 dup2](./Linux_System/IO_dup/README.md)
+- **`Linux_System/IO_dup`**：[文件描述符复制 dup 与 dup2](./Linux_System/IO_dup/README.md)
+- **`Linux_System/Daemon`**：[守护进程的创建流程](./Linux_System/Daemon/README.md)
