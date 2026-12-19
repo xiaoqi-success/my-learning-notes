@@ -1,0 +1,4 @@
+fd STDIN_FILENO :(null)
+fd STDOUT_FILENO :(null)
+fd STDERR_FILENO :(null)
+open ttyname.txt fd :(not a tty)
