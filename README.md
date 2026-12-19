@@ -29,9 +29,14 @@
 - **`QT/Palette`**:[使用QPalette全局换肤小案例](./QT/Palette/README.md)
 
 ### 🟥 C 语言与底层逻辑
-- (待补充)
+- **`C/getopt`**：[getopt解析命令行参数](./C/getopt/README.md)
 
 ### 🟪嵌入式Linux
 
 - **`imx6ull/LED`**：[LED 点灯实验（4 种底层操作方式全解析）](./imx6ull/LED/README.md)
 - **`imx6ull/Key`**：[按键控制实验（3 种架构方案大比拼）](./imx6ull/Key/README.md)
+
+### 🟫Linux系统编程
+
+- **`Linux_System/Process`**：[进程详解](./Linux_System/Process/README.md)
+- **`Linux_Syatem/IO_dup`**：[文件描述符复制 dup 与 dup2](./Linux_System/IO_dup/README.md)
