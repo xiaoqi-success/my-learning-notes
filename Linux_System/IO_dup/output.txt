@@ -1,0 +1,4 @@
+这行文字会被写入 output.txt
+STDOUT_FILENO 现在指向文件描述符 1
+即使 fd 被关闭，STDOUT_FILENO 仍然有效，因为指向的是同一个文件
+继续写入文件...
