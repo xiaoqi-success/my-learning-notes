@@ -32,6 +32,7 @@
 - **`C/getopt`**：[getopt解析命令行参数](./C/getopt/README.md)
 - **`C/variable_para`**：[C中的可变参数](./C/variable_para/README.md)
 - **`C/time`**：[C中的时间](./C/time/README.md)
+- **`C/cJSON`**：[cJSON的使用](./C/cJSON/README.md)
 
 ### 🟪嵌入式Linux
 
